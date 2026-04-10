@@ -1,7 +1,9 @@
 import { useState, useEffect } from 'react'
 import { useUser } from '../context/UserContext'
-import { MASTER } from '../config/master.config'
+import { MASTER } from '../config/shine.config'
 import { supabase } from '../lib/supabase'
+import { createBooking, getClients, getServices } from '../lib/api'
+import { formatPrice, getCapacityInfo } from '../lib/serviceUtils'
 
 async function getMasterBookings() {
   const { data, error } = await supabase
@@ -14,6 +16,7 @@ async function getMasterBookings() {
         services ( id, name, category, price, duration )
       )
     `)
+    .eq('master_id', MASTER.master_tg_id)
     .order('date', { ascending: true })
     .order('time_slot', { ascending: true })
 
@@ -26,6 +29,7 @@ async function updateBookingStatus(id, status) {
     .from('bookings')
     .update({ status })
     .eq('id', id)
+    .eq('master_id', MASTER.master_tg_id)
 
   if (error) throw error
 }
@@ -47,6 +51,25 @@ function isFuture(dateStr) {
   return dateStr >= today
 }
 
+function generateSlots(start, end) {
+  const slots = []
+  const [sh, sm] = start.split(':').map(Number)
+  const [eh, em] = end.split(':').map(Number)
+  let h = sh
+  let m = sm
+
+  while (h * 60 + m < eh * 60 + em) {
+    slots.push(`${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`)
+    m += 30
+    if (m >= 60) {
+      h += 1
+      m -= 60
+    }
+  }
+
+  return slots
+}
+
 const STATUS_LABELS = {
   upcoming: { label: 'Предстоит', color: '#D4537E', bg: '#FBEAF0' },
   done: { label: 'Завершено', color: '#3B6D11', bg: '#F0F7F0' },
@@ -58,6 +81,16 @@ export default function MasterPage() {
   const [tab, setTab] = useState('today')
   const [bookings, setBookings] = useState([])
   const [loading, setLoading] = useState(true)
+  const [showForm, setShowForm] = useState(false)
+  const [services, setServices] = useState([])
+  const [clients, setClients] = useState([])
+  const [formService, setFormService] = useState(null)
+  const [formLevel, setFormLevel] = useState(null)
+  const [formDate, setFormDate] = useState('')
+  const [formTime, setFormTime] = useState('')
+  const [formName, setFormName] = useState('')
+  const [formSaving, setFormSaving] = useState(false)
+  const [formError, setFormError] = useState(null)
   const [stats, setStats] = useState({
     total: 0,
     today: 0,
@@ -66,29 +99,53 @@ export default function MasterPage() {
 
   const isMaster = client?.tg_id === MASTER.master_tg_id || true
 
+  function applyBookings(rows) {
+    const safeRows = rows ?? []
+    setBookings(safeRows)
+
+    const upcoming = safeRows.filter((booking) => booking.status !== 'cancelled')
+    const todayList = upcoming.filter((booking) => isToday(booking.date))
+    const revenue = upcoming
+      .filter((booking) => booking.status === 'done')
+      .reduce((sum, booking) => sum + (booking.total ?? 0), 0)
+
+    setStats({
+      total: upcoming.length,
+      today: todayList.length,
+      revenue,
+    })
+  }
+
+  function resetForm() {
+    setShowForm(false)
+    setFormService(null)
+    setFormLevel(null)
+    setFormDate('')
+    setFormTime('')
+    setFormName('')
+    setFormError(null)
+  }
+
   useEffect(() => {
     if (!isMaster) return
 
     getMasterBookings()
-      .then((data) => {
-        const rows = data ?? []
-        setBookings(rows)
-
-        const upcoming = rows.filter((booking) => booking.status !== 'cancelled')
-        const todayList = upcoming.filter((booking) => isToday(booking.date))
-        const revenue = upcoming
-          .filter((booking) => booking.status === 'done')
-          .reduce((sum, booking) => sum + (booking.total ?? 0), 0)
-
-        setStats({
-          total: upcoming.length,
-          today: todayList.length,
-          revenue,
-        })
-      })
+      .then((data) => applyBookings(data))
       .catch(console.error)
       .finally(() => setLoading(false))
   }, [isMaster])
+
+  useEffect(() => {
+    if (!showForm) return
+
+    getServices()
+      .then((data) => setServices(data ?? []))
+      .catch(console.error)
+
+    getClients()
+      .then((data) => setClients(data ?? []))
+      .catch(console.error)
+  }, [showForm])
 
   async function handleStatus(id, status) {
     try {
@@ -98,6 +155,75 @@ export default function MasterPage() {
       )
     } catch (e) {
       console.error('Status update error:', e)
+    }
+  }
+
+  async function handleManualBooking() {
+    const normalizedName = formName.trim()
+
+    if (!formService || !formDate || !formTime || !normalizedName) {
+      setFormError('Заполните все поля')
+      return
+    }
+
+    if (formService.service_options?.length > 0 && !formLevel) {
+      setFormError('Выберите уровень специалиста')
+      return
+    }
+
+    setFormSaving(true)
+    setFormError(null)
+
+    try {
+      const level = formLevel
+        ? formService.service_options?.find((option) => option.id === parseInt(formLevel, 10))
+        : null
+      const price = level ? level.price : formService.price ?? 0
+      const { capacity_group, capacity } = getCapacityInfo(formService, level)
+
+      let clientData = clients.find(
+        (item) => item.name?.trim().toLowerCase() === normalizedName.toLowerCase()
+      ) ?? null
+
+      if (!clientData) {
+        const { data, error } = await supabase
+          .from('clients')
+          .upsert({
+            tg_id: Date.now(),
+            name: normalizedName,
+            username: null,
+            master_id: MASTER.master_tg_id,
+          })
+          .select()
+          .single()
+
+        if (error) throw error
+        clientData = data
+      }
+
+      await createBooking({
+        clientId: clientData?.id ?? null,
+        serviceIds: [formService.id],
+        date: formDate,
+        timeSlot: formTime,
+        total: price,
+        capacityGroup: capacity_group,
+        capacity,
+      })
+
+      const updated = await getMasterBookings()
+      applyBookings(updated)
+
+      if (clientData && !clients.some((item) => item.id === clientData.id)) {
+        setClients((prev) => [...prev, clientData].sort((a, b) => (a.name ?? '').localeCompare(b.name ?? '')))
+      }
+
+      resetForm()
+    } catch (e) {
+      console.error('Manual booking error:', e)
+      setFormError('Ошибка при создании записи')
+    } finally {
+      setFormSaving(false)
     }
   }
 
@@ -139,7 +265,7 @@ export default function MasterPage() {
         {[
           { label: 'Сегодня', value: stats.today },
           { label: 'Всего', value: stats.total },
-          { label: 'Выручка', value: `${MASTER.currency}${stats.revenue.toLocaleString()}` },
+          { label: 'Выручка', value: formatPrice(stats.revenue, MASTER.currency) },
         ].map((stat, i) => (
           <div
             key={i}
@@ -152,6 +278,16 @@ export default function MasterPage() {
             <p className="text-xs" style={{ color: '#b89898' }}>{stat.label}</p>
           </div>
         ))}
+      </div>
+
+      <div className="mb-3 px-4">
+        <button
+          onClick={() => setShowForm(true)}
+          className="w-full rounded-2xl py-3 text-sm font-medium"
+          style={{ background: MASTER.accent, color: '#fff' }}
+        >
+          + Добавить запись вручную
+        </button>
       </div>
 
       {/* ТАБЫ */}
@@ -241,7 +377,7 @@ export default function MasterPage() {
                       </p>
                     </div>
                     <p className="text-xs font-medium" style={{ color: MASTER.accent }}>
-                      {MASTER.currency}{booking.total?.toLocaleString()}
+                      {formatPrice(booking.total, MASTER.currency)}
                     </p>
                   </div>
                 )}
@@ -274,6 +410,157 @@ export default function MasterPage() {
           )
         })}
       </div>
+
+      {showForm && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 50,
+            background: 'rgba(0,0,0,0.4)',
+            display: 'flex',
+            alignItems: 'flex-end',
+          }}
+        >
+          <div
+            className="w-full rounded-t-3xl p-5"
+            style={{ background: '#FDF6F0', maxHeight: '90vh', overflowY: 'auto' }}
+          >
+            <div className="mb-4 flex items-center justify-between">
+              <h2 className="text-base font-medium" style={{ color: '#3d2a2a' }}>
+                Новая запись
+              </h2>
+              <button
+                onClick={resetForm}
+                className="text-sm"
+                style={{ color: '#b89898' }}
+              >
+                Закрыть
+              </button>
+            </div>
+
+            <div className="mb-3">
+              <p className="mb-1 text-xs" style={{ color: '#b89898' }}>
+                Имя клиента
+              </p>
+              <input
+                type="text"
+                value={formName}
+                onChange={(e) => setFormName(e.target.value)}
+                placeholder="Например: Алия"
+                className="w-full rounded-xl px-3 py-2.5 text-sm outline-none"
+                style={{ background: '#fff', border: '0.5px solid #F0D8D8', color: '#3d2a2a' }}
+              />
+            </div>
+
+            <div className="mb-3">
+              <p className="mb-1 text-xs" style={{ color: '#b89898' }}>
+                Услуга
+              </p>
+              <select
+                value={formService?.id ?? ''}
+                onChange={(e) => {
+                  const selectedService = services.find((service) => service.id === parseInt(e.target.value, 10))
+                  setFormService(selectedService ?? null)
+                  setFormLevel(null)
+                }}
+                className="w-full rounded-xl px-3 py-2.5 text-sm outline-none"
+                style={{ background: '#fff', border: '0.5px solid #F0D8D8', color: '#3d2a2a' }}
+              >
+                <option value="">Выберите услугу</option>
+                {services.map((service) => (
+                  <option key={service.id} value={service.id}>
+                    {service.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {formService?.service_options?.length > 0 && (
+              <div className="mb-3">
+                <p className="mb-1 text-xs" style={{ color: '#b89898' }}>
+                  Уровень специалиста
+                </p>
+                <select
+                  value={formLevel ?? ''}
+                  onChange={(e) => setFormLevel(e.target.value || null)}
+                  className="w-full rounded-xl px-3 py-2.5 text-sm outline-none"
+                  style={{ background: '#fff', border: '0.5px solid #F0D8D8', color: '#3d2a2a' }}
+                >
+                  <option value="">Выберите уровень</option>
+                  {formService.service_options.map((option) => (
+                    <option key={option.id} value={option.id}>
+                      {option.label} — {formatPrice(option.price, MASTER.currency)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <div className="mb-3">
+              <p className="mb-1 text-xs" style={{ color: '#b89898' }}>Дата</p>
+              <input
+                type="date"
+                value={formDate}
+                onChange={(e) => setFormDate(e.target.value)}
+                className="w-full rounded-xl px-3 py-2.5 text-sm outline-none"
+                style={{ background: '#fff', border: '0.5px solid #F0D8D8', color: '#3d2a2a' }}
+              />
+            </div>
+
+            <div className="mb-4">
+              <p className="mb-1 text-xs" style={{ color: '#b89898' }}>Время</p>
+              <select
+                value={formTime}
+                onChange={(e) => setFormTime(e.target.value)}
+                className="w-full rounded-xl px-3 py-2.5 text-sm outline-none"
+                style={{ background: '#fff', border: '0.5px solid #F0D8D8', color: '#3d2a2a' }}
+              >
+                <option value="">Выберите время</option>
+                {generateSlots(MASTER.working_hours.start, MASTER.working_hours.end).map((time) => (
+                  <option key={time} value={time}>{time}</option>
+                ))}
+              </select>
+            </div>
+
+            {formService && (
+              <div className="mb-4 rounded-xl p-3" style={{ background: '#FBEAF0' }}>
+                <div className="flex justify-between text-sm">
+                  <span style={{ color: '#b89898' }}>Стоимость</span>
+                  <span className="font-medium" style={{ color: MASTER.accent }}>
+                    {formatPrice(
+                      formLevel
+                        ? formService.service_options?.find(
+                            (option) => option.id === parseInt(formLevel, 10)
+                          )?.price ?? formService.price
+                        : formService.price ?? 0,
+                      MASTER.currency
+                    )}
+                  </span>
+                </div>
+              </div>
+            )}
+
+            {formError && (
+              <p className="mb-3 text-center text-xs" style={{ color: '#E24B4A' }}>
+                {formError}
+              </p>
+            )}
+
+            <button
+              onClick={handleManualBooking}
+              disabled={formSaving}
+              className="w-full rounded-2xl py-3 text-sm font-medium"
+              style={{
+                background: formSaving ? '#F0D8D8' : MASTER.accent,
+                color: formSaving ? '#b89898' : '#fff',
+              }}
+            >
+              {formSaving ? 'Сохраняем...' : 'Создать запись'}
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

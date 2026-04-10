@@ -1,18 +1,32 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { MASTER } from '../config/master.config'
+import { MASTER } from '../config/shine.config'
 import { getServices } from '../lib/api'
+import { formatPrice, normalizeService } from '../lib/serviceUtils'
 
 export default function CatalogPage() {
   const [active, setActive] = useState('Все')
-  const [services, setServices] = useState(MASTER.services)
+  const [services, setServices] = useState(MASTER.services.map(normalizeService))
   const [loading, setLoading] = useState(true)
   const navigate = useNavigate()
+
+  function handleSelect(service) {
+    const hasLevels = service.service_options?.length > 0
+      || service.has_levels
+      || service.levels?.length > 0
+
+    if (hasLevels) {
+      navigate(`/level?serviceId=${service.id}`)
+      return
+    }
+
+    navigate(`/booking?serviceId=${service.id}`)
+  }
 
   useEffect(() => {
     getServices()
       .then((data) => {
-        if (data?.length) setServices(data)
+        if (data?.length) setServices(data.map(normalizeService))
       })
       .catch(() => {})
       .finally(() => setLoading(false))
@@ -71,54 +85,64 @@ export default function CatalogPage() {
 
       {/* СПИСОК УСЛУГ — сетка 2x2 */}
       <div className="grid grid-cols-2 gap-3 px-4 pt-2">
-        {filtered.map((service) => (
-          <div
-            key={service.id}
-            onClick={() => navigate(`/booking?serviceId=${service.id}`)}
-            className="cursor-pointer overflow-hidden rounded-2xl bg-white transition-transform active:scale-95"
-            style={{ border: '0.5px solid #F0D8D8' }}
-          >
-            {/* Фото */}
-            <div className="h-24 w-full overflow-hidden" style={{ background: '#FBEAF0' }}>
-              <img
-                src={service.image_url ?? service.image}
-                alt={service.name}
-                className="h-full w-full object-cover"
-                onError={(e) => {
-                  e.currentTarget.style.display = 'none'
-                }}
-              />
-            </div>
+        {filtered.map((service) => {
+          const hasLevels = service.service_options?.length > 0
+            || service.has_levels
+            || service.levels?.length > 0
 
-            {/* Инфо */}
-            <div className="p-3">
-              <p className="text-xs font-medium leading-snug" style={{ color: '#3d2a2a' }}>
-                {service.name}
-              </p>
-              <p className="mt-1 text-sm font-medium" style={{ color: MASTER.accent }}>
-                {MASTER.currency}
-                {service.price.toLocaleString()}
-              </p>
-              <div className="mt-1 flex items-center justify-between">
-                <p className="text-xs" style={{ color: '#b89898' }}>
-                  {service.duration} мин
-                </p>
-                <span className="rounded-full px-2 py-0.5 text-xs" style={{ background: '#FBEAF0', color: '#993556' }}>
-                  {service.category}
-                </span>
+          return (
+            <div
+              key={service.id}
+              onClick={() => handleSelect(service)}
+              className="cursor-pointer overflow-hidden rounded-2xl bg-white transition-transform active:scale-95"
+              style={{ border: '0.5px solid #F0D8D8' }}
+            >
+              <div className="h-24 w-full overflow-hidden" style={{ background: '#FBEAF0' }}>
+                <img
+                  src={service.image_url ?? service.image}
+                  alt={service.name}
+                  className="h-full w-full object-cover"
+                  onError={(e) => {
+                    e.currentTarget.style.display = 'none'
+                  }}
+                />
               </div>
 
-              {/* Кнопка записи */}
-              <button
-                onClick={() => navigate(`/booking?serviceId=${service.id}`)}
-                className="mt-2.5 w-full rounded-xl py-1.5 text-xs font-medium transition-opacity active:opacity-70"
-                style={{ background: MASTER.accent, color: '#fff' }}
-              >
-                Записаться
-              </button>
+              <div className="p-3">
+                <p className="text-xs font-medium leading-snug" style={{ color: '#3d2a2a' }}>
+                  {service.name}
+                </p>
+                {hasLevels && (
+                  <span
+                    className="mt-1 inline-block rounded-full px-2 py-0.5 text-xs"
+                    style={{ background: '#FBEAF0', color: '#993556' }}
+                >
+                  Выбор мастера
+                </span>
+              )}
+              <p className="mt-1 text-sm font-medium" style={{ color: MASTER.accent }}>
+                {formatPrice(service.price, MASTER.currency)}
+              </p>
+                <div className="mt-1 flex items-center justify-between">
+                  <p className="text-xs" style={{ color: '#b89898' }}>
+                    {service.duration} мин
+                  </p>
+                  <span className="rounded-full px-2 py-0.5 text-xs" style={{ background: '#FBEAF0', color: '#993556' }}>
+                    {service.category}
+                  </span>
+                </div>
+
+                <button
+                  onClick={() => handleSelect(service)}
+                  className="mt-2.5 w-full rounded-xl py-1.5 text-xs font-medium transition-opacity active:opacity-70"
+                  style={{ background: MASTER.accent, color: '#fff' }}
+                >
+                  Записаться
+                </button>
+              </div>
             </div>
-          </div>
-        ))}
+          )
+        })}
       </div>
     </div>
   )

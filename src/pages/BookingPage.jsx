@@ -1,16 +1,36 @@
 import { useEffect, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { MASTER } from '../config/master.config'
+import { MASTER } from '../config/shine.config'
+import InstagramLinks from '../components/InstagramLinks'
 import { useUser } from '../context/UserContext'
-import { createBooking, getBookedSlots } from '../lib/api'
+import { createBooking, getBookedSlots, getServices } from '../lib/api'
 import { notifyMaster } from '../lib/notify'
 import { useTelegram } from '../hooks/useTelegram'
+import { formatPrice, getCapacityInfo, normalizeService } from '../lib/serviceUtils'
 
-const TIME_SLOTS = [
-  '09:00', '09:30', '10:00', '10:30', '11:00', '11:30',
-  '12:00', '12:30', '13:00', '13:30', '14:00', '14:30',
-  '15:00', '15:30', '16:00', '16:30', '17:00', '17:30',
-]
+function generateSlots(start, end) {
+  const slots = []
+  const [sh, sm] = start.split(':').map(Number)
+  const [eh, em] = end.split(':').map(Number)
+  let h = sh
+  let m = sm
+
+  while (h * 60 + m < eh * 60 + em) {
+    slots.push(`${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`)
+    m += 30
+    if (m >= 60) {
+      h += 1
+      m -= 60
+    }
+  }
+
+  return slots
+}
+
+const TIME_SLOTS = generateSlots(
+  MASTER.working_hours.start,
+  MASTER.working_hours.end
+)
 
 function getDates() {
   const dates = []
@@ -38,24 +58,71 @@ export default function BookingPage() {
   const { client } = useUser()
   const { tg } = useTelegram()
 
-  const serviceId = parseInt(params.get('serviceId'), 10) || MASTER.services[0].id
-  const service = MASTER.services.find((s) => s.id === serviceId) || MASTER.services[0]
-
-  const dates = getDates()
-  const [selectedDate, setSelectedDate] = useState(dates[0])
+  const [serviceData, setServiceData] = useState(null)
+  const [levelOption, setLevelOption] = useState(null)
+  const [bookedSlots, setBookedSlots] = useState([])
+  const [selectedDate, setSelectedDate] = useState(getDates()[0])
   const [selectedTime, setSelectedTime] = useState(null)
   const [step, setStep] = useState('booking')
-  const [bookedSlots, setBookedSlots] = useState([])
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState(null)
 
+  const services = MASTER.services.map(normalizeService)
+  const serviceId = parseInt(params.get('serviceId'), 10)
+  const levelKeyRaw = params.get('levelKey')
+  const levelId = levelKeyRaw ? parseInt(levelKeyRaw, 10) : null
+
   useEffect(() => {
+    getServices()
+      .then((data) => {
+        const found = data.find((item) => item.id === serviceId)
+        if (!found) {
+          setServiceData(null)
+          setLevelOption(null)
+          return
+        }
+        setServiceData(found)
+        if (levelId && found.service_options?.length) {
+          const option = found.service_options.find((item) => item.id === levelId)
+          setLevelOption(option ?? null)
+          return
+        }
+        setLevelOption(null)
+      })
+      .catch(console.error)
+  }, [serviceId, levelId])
+
+  useEffect(() => {
+    if (!serviceData) {
+      setBookedSlots([])
+      return
+    }
+
     const dateStr = selectedDate.toISOString().split('T')[0]
+    const { capacity_group, capacity } = getCapacityInfo(serviceData, levelOption)
     setBookedSlots([])
-    getBookedSlots(dateStr)
+    getBookedSlots(dateStr, capacity_group, capacity)
       .then((slots) => setBookedSlots(slots))
-      .catch(() => setBookedSlots([]))
-  }, [selectedDate])
+      .catch(() => {})
+  }, [selectedDate, serviceData, levelOption])
+
+  const dates = getDates()
+  const fallbackService = services.find((item) => item.id === serviceId) || null
+  const service = serviceData ?? fallbackService
+  const price = levelOption ? levelOption.price : service?.price ?? 0
+  const duration = levelOption ? levelOption.duration_min : service?.duration ?? 60
+  const levelLabel = levelOption ? levelOption.label : null
+
+  if (!service) {
+    return (
+      <div
+        className="min-h-screen flex items-center justify-center"
+        style={{ background: MASTER.bg }}
+      >
+        <div className="text-3xl animate-bounce">{MASTER.logo_emoji}</div>
+      </div>
+    )
+  }
 
   function handleShare() {
     const text = `Записалась на ${service.name} ${selectedTime}`
@@ -69,21 +136,27 @@ export default function BookingPage() {
     setError(null)
     try {
       const dateStr = selectedDate.toISOString().split('T')[0]
+      const { capacity_group, capacity } = getCapacityInfo(serviceData, levelOption)
+
       await createBooking({
         clientId: client?.id > 0 ? client.id : null,
-        serviceIds: [service.id],
+        serviceIds: [serviceData.id],
         date: dateStr,
         timeSlot: selectedTime,
-        total: service.price,
+        total: price,
+        capacityGroup: capacity_group,
+        capacity,
       })
 
       notifyMaster({
-        service,
+        service: serviceData,
         date: dateStr,
         time: selectedTime,
-        clientName: client.name ?? 'Гость',
-        total: service.price,
+        clientName: client?.name ?? 'Гость',
+        total: price,
         currency: MASTER.currency,
+        level: levelLabel,
+        duration,
       }).catch(() => {})
 
       setStep('success')
@@ -118,14 +191,20 @@ export default function BookingPage() {
               <span style={{ color: '#b89898' }}>Время</span>
               <span className="font-medium" style={{ color: '#3d2a2a' }}>{selectedTime}</span>
             </div>
+            {levelLabel && (
+              <div className="flex justify-between text-sm">
+                <span style={{ color: '#b89898' }}>Уровень</span>
+                <span className="font-medium" style={{ color: '#3d2a2a' }}>{levelLabel}</span>
+              </div>
+            )}
             <div className="flex justify-between text-sm">
               <span style={{ color: '#b89898' }}>Длительность</span>
-              <span className="font-medium" style={{ color: '#3d2a2a' }}>{service.duration} мин</span>
+              <span className="font-medium" style={{ color: '#3d2a2a' }}>{duration} мин</span>
             </div>
             <div className="flex justify-between pt-2 text-sm" style={{ borderTop: '0.5px solid #F0D8D8' }}>
               <span style={{ color: '#b89898' }}>Стоимость</span>
               <span className="font-medium" style={{ color: MASTER.accent }}>
-                {MASTER.currency}{service.price.toLocaleString()}
+                {formatPrice(price, MASTER.currency)}
               </span>
             </div>
           </div>
@@ -144,6 +223,12 @@ export default function BookingPage() {
         >
           На главную
         </button>
+        <InstagramLinks
+          title="Пока ждёте — посмотрите наши работы"
+          wrapperClassName="mt-4 w-full pt-4"
+          titleClassName="mb-3 text-center text-xs"
+          divider
+        />
         <button
           onClick={handleShare}
           className="mt-3 w-full rounded-2xl py-3 text-sm font-medium"
@@ -185,11 +270,19 @@ export default function BookingPage() {
             <p className="text-sm font-medium" style={{ color: '#3d2a2a' }}>
               {service.name}
             </p>
+            {levelLabel && (
+              <p
+                className="mt-0.5 inline-block rounded-full px-2 py-0.5 text-xs"
+                style={{ background: '#FBEAF0', color: '#993556' }}
+              >
+                {levelLabel}
+              </p>
+            )}
             <p className="mt-0.5 text-xs" style={{ color: '#b89898' }}>
-              {service.duration} мин · {service.category}
+              {duration} мин · {service.category}
             </p>
             <p className="mt-1 text-sm font-medium" style={{ color: MASTER.accent }}>
-              {MASTER.currency}{service.price.toLocaleString()}
+              {formatPrice(price, MASTER.currency)}
             </p>
           </div>
         </div>

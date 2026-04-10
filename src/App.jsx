@@ -2,12 +2,13 @@ import { useEffect, useLayoutEffect } from 'react'
 import { Routes, Route, useLocation } from 'react-router-dom'
 import HomePage from './pages/HomePage'
 import CatalogPage from './pages/CatalogPage'
+import LevelPage from './pages/LevelPage'
 import BookingPage from './pages/BookingPage'
 import MasterPage from './pages/MasterPage'
 import MyBookings from './pages/MyBookings'
 import ProfilePage from './pages/ProfilePage'
 import BottomNav from './components/BottomNav'
-import { MASTER } from './config/master.config'
+import { MASTER } from './config/shine.config'
 import { useUser } from './context/UserContext'
 import { useBackButton } from './hooks/useBackButton'
 import { useTelegram } from './hooks/useTelegram'
@@ -53,6 +54,7 @@ function AppInner() {
       <Routes>
         <Route path="/" element={<HomePage />} />
         <Route path="/catalog" element={<CatalogPage />} />
+        <Route path="/level" element={<LevelPage />} />
         <Route path="/booking" element={<BookingPage />} />
         <Route path="/bookings" element={<MyBookings />} />
         <Route path="/master" element={<MasterPage />} />

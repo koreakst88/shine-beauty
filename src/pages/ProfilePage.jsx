@@ -1,8 +1,10 @@
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { MASTER } from '../config/master.config'
+import InstagramLinks from '../components/InstagramLinks'
+import { MASTER } from '../config/shine.config'
 import { useUser } from '../context/UserContext'
 import { useTelegram } from '../hooks/useTelegram'
+import { formatPrice } from '../lib/serviceUtils'
 
 const DEMO_STATS = {
   visits: 4,
@@ -73,7 +75,7 @@ export default function ProfilePage() {
           style={{ border: '0.5px solid #F0D8D8' }}
         >
           <p className="text-2xl font-medium" style={{ color: MASTER.accent }}>
-            {MASTER.currency}{DEMO_STATS.totalSpent.toLocaleString()}
+            {formatPrice(DEMO_STATS.totalSpent, MASTER.currency)}
           </p>
           <p className="text-xs" style={{ color: '#b89898' }}>потрачено</p>
         </div>
@@ -88,7 +90,6 @@ export default function ProfilePage() {
             action: () => navigate('/master'),
           }] : []),
           { icon: '📋', label: 'Мои записи', action: () => navigate('/bookings') },
-          { icon: '💅', label: 'Каталог услуг', action: () => navigate('/catalog') },
           {
             icon: '📞',
             label: 'Связаться с мастером',
@@ -107,6 +108,14 @@ export default function ProfilePage() {
           </button>
         ))}
       </div>
+
+      <InstagramLinks
+        title="Наши работы"
+        wrapperClassName="mt-4 px-4"
+        titleClassName="mb-3 text-sm font-medium"
+        titleStyle={{ color: '#3d2a2a' }}
+        buttonClassName="py-3"
+      />
 
       <div className="mt-5 px-4">
         <div

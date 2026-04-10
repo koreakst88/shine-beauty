@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { MASTER } from '../config/master.config'
+import { MASTER } from '../config/shine.config'
 import { useUser } from '../context/UserContext'
 import { cancelBooking, getClientBookings } from '../lib/api'
+import { formatPrice } from '../lib/serviceUtils'
 
 function formatDateFull(d) {
   return d.toLocaleDateString('ru-RU', {
@@ -183,7 +184,7 @@ export default function MyBookings() {
                     {booking.time_slot?.slice(0, 5)} · {service.duration} мин
                   </p>
                   <p className="mt-1 text-sm font-medium" style={{ color: MASTER.accent }}>
-                    {MASTER.currency}{service.price.toLocaleString()}
+                    {formatPrice(service.price, MASTER.currency)}
                   </p>
                 </div>
               </div>
